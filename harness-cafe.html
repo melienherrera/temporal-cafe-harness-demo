@@ -65,6 +65,9 @@
   .toggle .state{font-weight:700;min-width:26px;text-align:left}
   .toggle[data-on="true"] .state{color:var(--indigo)}
   .toggle[data-on="false"] .state{color:var(--st-failed)}
+  /* Worker (barista) power toggle — the live-mode kill/restart control */
+  .worker-toggle{width:100%;justify-content:center;padding:9px 14px;font-size:13px}
+  .worker-toggle[data-on="false"]{border-color:var(--st-failed)}
 
   .btn{
     font-family:var(--sans);font-size:13px;font-weight:650;cursor:pointer;
@@ -425,7 +428,9 @@
             <button class="btn btn-ghost" id="resetBtn">↺ Reset</button>
           </div>
           <button class="btn btn-approve" id="approveBtn" hidden>✋ Approve — pull the shot</button>
-          <button class="btn btn-danger" id="crashBtn" disabled>💥 Barista leaves order mid-shot (kill worker)</button>
+          <button class="toggle worker-toggle" id="workerToggle" data-on="true" aria-label="Toggle the barista (worker) on or off">
+            <span class="lbl">💥 Barista (worker)</span><span class="switch"></span><span class="state">ON</span>
+          </button>
           <div class="hint" id="hint">Runs one BrewEspresso workflow — six activities, in order.</div>
         </div>
       </div>
@@ -564,6 +569,7 @@ function crashCode(lines){
 
 /* ---------- state ---------- */
 let running=false, crashed=false, temporalOn=true;
+let workerOnResolve=null;  // set while a sim run is paused waiting for the barista toggle to go back ON
 let completed=[];      // ids of durably completed steps
 let curIndex=0;
 let durableRun=true;   // was Temporal on when this run started?
@@ -673,7 +679,6 @@ async function pullShot(){
   if(running) return;
   resetState(false);
   running=true; crashed=false; durableRun=temporalOn; setBusy(true);
-  $('#crashBtn').disabled=false;
   setMode('workflow'); wfStatus('running','Running');
   $('#hint').textContent = temporalOn ? 'Have the barista leave mid-pull — as many times as you like. Temporal resumes each time.' : '⚠️ Temporal is OFF — one interruption and this order is gone.';
 
@@ -717,7 +722,7 @@ async function pullShot(){
   }
   selectHot('');
   document.querySelectorAll('.hotspot').forEach(h=>h.classList.remove('sel'));
-  running=false; setBusy(false); $('#crashBtn').disabled=true;
+  running=false; setBusy(false);
 }
 
 /* ---------- crash + recovery (the failure mode) ---------- */
@@ -734,17 +739,21 @@ async function handleCrash(){
   updateEvent({key:s.id,title:s.act+'()',st:'failed',stLabel:'Interrupted',desc:'💥 Worker died mid-activity.'});
 
   if(temporalOn){
-    // durable recovery
-    wfStatus('recovering','Recovering');
+    // Worker killed — it STAYS off until the barista toggle goes back ON.
+    wfStatus('recovering','Worker off — paused');
     const nth = n===1 ? '' : ` (crash #${n})`;
-    addEvent({key:'crash-'+n,title:'Worker crashed'+nth,st:'crash',stLabel:'Crash',special:'crash',
-      desc:`Barista walked off mid-pull at <code>${s.act}()</code>. The worker just stopped.`});
-    toast('crash','💥 <b>Order abandoned mid-shot.</b> The worker is gone…');
-    await sleep(1300);
+    addEvent({key:'crash-'+n,title:'Worker killed'+nth,st:'crash',stLabel:'Crash',special:'crash',
+      desc:`Barista walked off mid-pull at <code>${s.act}()</code>. The worker is stopped — the workflow is safe on Temporal. Flip the barista back ON to resume.`});
+    toast('crash','💥 <b>Worker killed.</b> The workflow lives on in Temporal — flip the barista back ON to resume…');
+    $('#hint').textContent='Barista off — flip the toggle back ON and Temporal resumes where it left off.';
+    await new Promise(res=>{ workerOnResolve=res; });   // wait for the toggle to go ON (or a reset)
+    if(!running) return false;                          // reset during the pause → stop
+    // Barista back on → Temporal replays history and resumes.
+    wfStatus('recovering','Recovering');
     addEvent({key:'recover-'+n,title:'Temporal replays history',st:'recover',stLabel:'Recovering',special:'recover',
       desc:`Event history replayed. <b>${completed.length} ${completed.length===1?'activity':'activities'}</b> already durable — resuming from <code>${s.act}()</code>, not from scratch.`});
     toast('recover','⚡ <b>Temporal</b> replays the event history — resuming exactly where it left off. No lost state.');
-    await sleep(1500);
+    await sleep(1400);
     document.querySelectorAll('.cl').forEach(c=>c.classList.remove('crashline'));
     setHot(s.id,'');   // clear the interrupted marker before the step re-runs
     return true;
@@ -762,7 +771,7 @@ async function handleCrash(){
     desc:'No event history. No memory of what ran. The half-pulled shot is ruined, the order is dropped, and the customer is still waiting. Start over from zero.'});
   toast('crash','❌ <b>No Temporal.</b> State is gone — order dropped, no way to recover.');
   $('#hint').textContent='Without durability, one interruption loses everything.';
-  running=false; setBusy(false); $('#crashBtn').disabled=true;
+  running=false; setBusy(false);
   return false;
 }
 
@@ -780,7 +789,9 @@ function resetState(full=true){
   setNeedle('presNeedle',-50); setNeedle('tempNeedle',-45);
   cupFill(0); glowHead(false); $('#machine').classList.remove('brewing');
   events.innerHTML=''; events.style.display='none'; $('#wfEmpty').style.display='';
-  wfStatus('idle','Idle'); $('#crashBtn').disabled=true; setBusy(false);
+  wfStatus('idle','Idle'); setBusy(false);
+  if(workerOnResolve){ const r=workerOnResolve; workerOnResolve=null; r(); }  // release a paused sim run
+  if(!LIVE){ const wt=$('#workerToggle'); if(wt){ wt.dataset.on=true; const st=wt.querySelector('.state'); if(st) st.textContent='ON'; } }
   { const ab=$('#approveBtn'); if(ab) ab.hidden=true; }
   if(temporalUi) setTemporalUiLink(null);
   updateWarn(); setMode('idle');
@@ -812,8 +823,12 @@ async function detectBackend(){
   const chip=$('#temporalChip');
   if(LIVE){
     // The ON/OFF toggle is a simulation-only teaching device — hide it in live mode.
-    // The crash button is REAL here: it kills the actual worker process.
     const tog=$('#harnessToggle'); if(tog) tog.style.display='none';
+    // The worker (barista) toggle is REAL here: OFF kills the worker process and
+    // leaves it off; ON restarts it and Temporal replays history to resume.
+    const wt=$('#workerToggle');
+    try{ const s=await fetch('/api/worker/status').then(r=>r.json());
+      wt.dataset.on=!!s.alive; wt.querySelector('.state').textContent=s.alive?'ON':'OFF'; }catch(e){}
     try{ temporalUi = await fetch('/api/temporal-ui').then(r=>r.json()); }catch(e){}
     // Consolidated chip becomes the live indicator AND the link to the Temporal UI.
     chip.classList.add('live');
@@ -880,10 +895,10 @@ function applySnapshot(snap){
       desc:`☕ Shot pulled — ${vol}ml in ${secs.toFixed(1)}s. Every activity recorded in real Temporal event history.`});
     selectHot(''); document.querySelectorAll('.hotspot').forEach(h=>h.classList.remove('sel'));
     $('#hint').textContent='Real workflow complete — open the Temporal UI to see the full event history.';
-    running=false; setBusy(false); $('#crashBtn').disabled=true; closeStream();
+    running=false; setBusy(false); closeStream();
   } else if(ended){
     wfStatus('failed','Failed'); $('#hint').textContent='Workflow ended: '+snap.status;
-    running=false; setBusy(false); $('#crashBtn').disabled=true; closeStream();
+    running=false; setBusy(false); closeStream();
   }
 }
 
@@ -901,7 +916,7 @@ async function livePull(){
   liveWfId=res.workflow_id;
   setMode('workflow', liveWfId);
   setTemporalUiLink(liveWfId);     // deep-link the button to this workflow
-  $('#crashBtn').disabled=false;   // real kill-worker is now armed
+  // Kill/restart is the barista (worker) toggle in live mode — always available.
   liveStream=new EventSource(`/api/brew/${liveWfId}/events`);
   liveStream.onmessage=(ev)=>{ let snap; try{ snap=JSON.parse(ev.data); }catch(_){ return; } applySnapshot(snap); };
 }
@@ -912,27 +927,42 @@ async function liveApprove(){
   try{ await fetch(`/api/brew/${liveWfId}/approve`,{method:'POST'}); }catch(e){}
 }
 
-// Really kill the worker process, then restart it — the workflow survives on the
-// Temporal server and the new worker replays history and resumes.
-async function liveCrash(){
-  if(!LIVE || !running) return;
-  $('#crashBtn').disabled=true;
-  liveFlags.crashes=(liveFlags.crashes||0)+1; const n=liveFlags.crashes;
-  stopTimer(); $('#machine').classList.remove('brewing'); glowHead(false); liveFlags.brewing=false;
-  wfStatus('recovering','Recovering');
-  const nth = n===1?'':` (crash #${n})`;
-  addEvent({key:'crash-'+n,title:'Worker killed'+nth,st:'crash',stLabel:'Crash',special:'crash',
-    desc:'The worker process was hard-killed. The workflow is still safe on the Temporal server — no state lost.'});
-  toast('crash','💥 <b>Worker killed.</b> The workflow lives on in Temporal…');
-  try{ await fetch('/api/worker/kill',{method:'POST'}); }catch(e){}
-  setTimeout(async ()=>{
+// The barista (worker) toggle. OFF really hard-kills the worker process and
+// leaves it off — the workflow survives on the Temporal server, paused. ON
+// restarts the worker; Temporal replays history and resumes from the last
+// completed activity. No automatic restart: the worker stays off until you
+// flip it back on.
+async function liveWorkerToggle(){
+  if(!LIVE) return;
+  const t=$('#workerToggle');
+  const turningOn = t.dataset.on !== 'true';
+  t.dataset.on = turningOn; t.querySelector('.state').textContent = turningOn ? 'ON' : 'OFF';
+
+  if(turningOn){
     try{ await fetch('/api/worker/restart',{method:'POST'}); }catch(e){}
-    addEvent({key:'recover-'+n,title:'Worker restarted — Temporal replays history',st:'recover',stLabel:'Recovering',special:'recover',
-      desc:'A fresh worker replays the event history and resumes from the last completed activity — finished steps are not re-run.'});
-    toast('recover','⚡ <b>Temporal</b> replays history on the new worker — resuming where it left off.');
-    wfStatus('running','Running');
-    if(running) $('#crashBtn').disabled=false;
-  }, 2500);
+    if(running){
+      const n=liveFlags.crashes||0;
+      addEvent({key:'recover-'+n,title:'Worker restarted — Temporal replays history',st:'recover',stLabel:'Recovering',special:'recover',
+        desc:'A fresh worker replays the event history and resumes from the last completed activity — finished steps are not re-run.'});
+      toast('recover','⚡ <b>Temporal</b> replays history on the new worker — resuming where it left off.');
+      wfStatus('running','Running');
+    } else {
+      toast('recover','⚡ <b>Barista back on.</b> The worker is ready to pull shots again.');
+    }
+  } else {
+    liveFlags.crashes=(liveFlags.crashes||0)+1; const n=liveFlags.crashes;
+    const nth = n===1?'':` (crash #${n})`;
+    stopTimer(); $('#machine').classList.remove('brewing'); glowHead(false); liveFlags.brewing=false;
+    if(running){
+      wfStatus('recovering','Worker off — paused');
+      addEvent({key:'crash-'+n,title:'Worker killed'+nth,st:'crash',stLabel:'Crash',special:'crash',
+        desc:'The worker process was hard-killed and stays off. The workflow is still safe on the Temporal server — no state lost. Flip the barista back ON to resume.'});
+      toast('crash','💥 <b>Worker killed.</b> The workflow lives on in Temporal — flip the barista back ON to resume…');
+    } else {
+      toast('crash','💥 <b>Barista off.</b> The worker is stopped until you flip it back ON.');
+    }
+    try{ await fetch('/api/worker/kill',{method:'POST'}); }catch(e){}
+  }
 }
 
 /* ---------- wire buttons ---------- */
@@ -944,7 +974,20 @@ $('#resetBtn').addEventListener('click', ()=>{
   resetState(true);
 });
 $('#approveBtn').addEventListener('click', liveApprove);
-$('#crashBtn').addEventListener('click',()=>{ if(LIVE){ liveCrash(); } else if(running && !crashed){ crashed=true; } });
+
+// Simulation barista toggle: OFF triggers the mid-pull crash and stays off;
+// ON releases the paused run so Temporal "replays" and resumes.
+function simWorkerToggle(){
+  const t=$('#workerToggle');
+  const turningOn = t.dataset.on !== 'true';
+  t.dataset.on = turningOn; t.querySelector('.state').textContent = turningOn ? 'ON' : 'OFF';
+  if(turningOn){
+    if(workerOnResolve){ const r=workerOnResolve; workerOnResolve=null; r(); }  // resume the paused run
+  } else if(running && !crashed){
+    crashed=true;  // the pull loop picks this up and pauses via handleCrash()
+  }
+}
+$('#workerToggle').addEventListener('click', ()=> LIVE ? liveWorkerToggle() : simWorkerToggle());
 $('#harnessToggle').addEventListener('click',()=>{
   const t=$('#harnessToggle'); temporalOn=!temporalOn; t.dataset.on=temporalOn;
   t.querySelector('.state').textContent=temporalOn?'ON':'OFF';
