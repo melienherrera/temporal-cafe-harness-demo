@@ -44,9 +44,10 @@ Open **http://localhost:8001**. The header shows a green **LIVE · real Temporal
 
 ## What it demonstrates
 
-- **Durability & replay** — hit **Kill worker** mid-run; the real worker process is
-  `SIGKILL`ed, the workflow survives on the server, and a fresh worker replays history and
-  resumes from the last completed activity.
+- **Durability & replay** — flip the **Barista (worker)** toggle OFF mid-run; the real worker
+  process is `SIGKILL`ed and stays off, the workflow survives on the server, and flipping the
+  toggle back ON restarts the worker, which replays history and resumes from the last completed
+  activity.
 - **Automatic retry** — `heat_water` fails its first attempt and is retried via `RetryPolicy`.
 - **Human-in-the-loop** — the workflow durably pauses on a signal, waiting for a human to
   **approve** pulling the shot, then resumes.

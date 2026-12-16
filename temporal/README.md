@@ -58,8 +58,9 @@ Open `http://localhost:8001`. The header shows **LIVE · real Temporal** and:
   the actual workflow state over SSE.
 - At **Awaiting approval**, click **Approve — pull the shot** to send the real
   `approve` signal.
-- **Kill worker** (the crash button) really `SIGKILL`s the worker process, then
-  the app restarts it; the workflow survives on the server and resumes via replay.
+- **Barista (worker)** toggle: flip it OFF to really `SIGKILL` the worker process —
+  it stays off until you flip it back ON, which restarts it; the workflow survives on
+  the server and resumes via replay.
 
 Opened as a plain file (not served), the same page falls back to its built-in
 simulation. Machine parts are **inspect-only** (they explain the mapping; they
