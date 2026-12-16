@@ -47,8 +47,11 @@ Three panels:
 - **Right — "The actual code"**: the `BrewEspressoWorkflow` Python (educational display).
 
 Graceful degradation is driven by a `GET /api/health` probe on load (`LIVE` flag). The
-**ON/OFF toggle** and the simulated crash are simulation-only teaching devices; in live
-mode the ON/OFF toggle is hidden and the crash button becomes a **real** worker kill.
+**Temporal ON/OFF toggle** is a simulation-only teaching device and is hidden in live mode.
+The **Barista (worker) ON/OFF toggle** is the single kill/restart control in both modes:
+flip it OFF to stop the worker — it **stays off** until you flip it back ON (no auto-restart).
+In live mode OFF is a real `SIGKILL` and ON really restarts the worker; in simulation it
+pauses the run and then resumes it.
 
 ## Core data model (front end)
 
@@ -79,8 +82,9 @@ STEPS = [
 
 ## Temporal concepts demonstrated
 
-- **Durability & replay** — kill the worker mid-run; the workflow survives on the server and
-  resumes from the last completed activity (live: real `SIGKILL` + restart of the worker).
+- **Durability & replay** — flip the **Barista (worker)** toggle OFF mid-run; the worker stops
+  and stays off, the workflow survives on the server, and flipping it back ON replays history
+  and resumes from the last completed activity (live: real `SIGKILL`, then a real restart).
 - **Automatic retry** — `heat_water` fails once and is retried via `RetryPolicy`.
 - **Human-in-the-loop** — the workflow durably pauses on `wait_condition` until the `approve`
   signal arrives.
